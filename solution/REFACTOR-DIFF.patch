@@ -1,0 +1,226 @@
+--- a/workspace/backend/app.py
++++ b/solution/backend/app.py
+@@ -1,23 +1,13 @@
+-"""Booking service — INITIAL (BUGGY) WORKSPACE.
++"""Booking service — REFERENCE SOLUTION A (SQLite IMMEDIATE transaction + ZoneInfo).
+ 
+-This file is the starting point of the defect-repair task. It boots cleanly and
+-passes basic smoke checks, but contains three real cross-cutting defects:
+-  BUG-1  Concurrent reservation oversell (check-then-act without atomic guard)
+-  BUG-2  UTC / local calendar-day offset ignored when listing slots by date+tz
+-  BUG-3  Cancellation not atomic (duplicate cancel double-decrements capacity)
+-
+-The fourth defect (BUG-4) lives in frontend/src/App.tsx: optimistic UI update
+-is not rolled back when the API rejects the request.
+-
+-Public API contract (all black-box):
+-  GET  /api/health
+-  GET  /api/users
+-  GET  /api/slots?date=YYYY-MM-DD&tz=<IANA>
+-  GET  /api/slots/{slot_id}
+-  GET  /api/reservations?user_id=&slot_id=
+-  GET  /api/search?q=
+-  POST /api/reservations                 {"slot_id","user_id","note"}
+-  POST /api/reservations/{res_id}/cancel
++Fixes:
++  BUG-1  Serialize check-then-act with BEGIN IMMEDIATE; keep the business-latency
++         window inside the transaction so concurrent callers cannot oversell.
++  BUG-2  Convert UTC instants to the requested IANA timezone with zoneinfo before
++         deriving local_date / local_start.
++  BUG-3  Make cancellation atomic: single IMMEDIATE transaction, status guard
++         and conditional DELETE so a duplicate cancel gets 409 instead of
++         decrementing capacity twice.
+ """
+ 
+ from __future__ import annotations
+@@ -25,6 +15,7 @@
+ import time
+ from datetime import datetime, timezone
+ from typing import Optional
++from zoneinfo import ZoneInfo
+ 
+ from fastapi import FastAPI, HTTPException, Query
+ from pydantic import BaseModel
+@@ -33,7 +24,7 @@
+ 
+ init_db()
+ 
+-app = FastAPI(title="Booking Service (initial buggy workspace)", version="1.0.0")
++app = FastAPI(title="Booking Service (reference solution A)", version="1.1.0")
+ 
+ 
+ class ReservationIn(BaseModel):
+@@ -43,17 +34,16 @@
+ 
+ 
+ def _serialize_slot(row, tz: str) -> dict:
+-    # BUG-2: slice the UTC ISO string directly instead of converting to `tz`.
+-    # The `tz` parameter is accepted for API compatibility but ignored.
+     utc_dt = datetime.fromisoformat(row["starts_at"].replace("Z", "+00:00")).astimezone(
+         timezone.utc
+     )
++    local_dt = utc_dt.astimezone(ZoneInfo(tz))
+     return {
+         "id": row["id"],
+         "service": row["service"],
+         "starts_at": row["starts_at"],
+-        "local_start": utc_dt.isoformat().replace("+00:00", "Z"),
+-        "local_date": row["starts_at"][:10],
++        "local_start": local_dt.isoformat(),
++        "local_date": local_dt.date().isoformat(),
+         "duration_min": row["duration_min"],
+         "capacity": row["capacity"],
+         "booked": row["booked"],
+@@ -87,11 +77,19 @@
+ 
+ @app.get("/api/slots")
+ def list_slots(date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"), tz: str = "Asia/Shanghai"):
++    try:
++        ZoneInfo(tz)
++    except Exception:
++        raise HTTPException(status_code=400, detail="invalid_timezone")
+     conn = connect()
+     rows = conn.execute("SELECT * FROM slots ORDER BY starts_at, id").fetchall()
+     conn.close()
+-    # BUG-2: UTC date prefix comparison, ignoring the requested IANA timezone.
+-    return [_serialize_slot(r, tz) for r in rows if r["starts_at"][:10] == date]
++    out = []
++    for r in rows:
++        s = _serialize_slot(r, tz)
++        if s["local_date"] == date:
++            out.append(s)
++    return out
+ 
+ 
+ @app.get("/api/slots/{slot_id}")
+@@ -105,10 +103,7 @@
+ 
+ 
+ @app.get("/api/reservations")
+-def list_reservations(
+-    user_id: Optional[int] = None,
+-    slot_id: Optional[int] = None,
+-):
++def list_reservations(user_id: Optional[int] = None, slot_id: Optional[int] = None):
+     conn = connect()
+     clauses, params = [], []
+     if user_id is not None:
+@@ -127,7 +122,6 @@
+ 
+ @app.get("/api/search")
+ def search(q: str = ""):
+-    """Existing feature: search across services, user names and reservation notes."""
+     conn = connect()
+     like = f"%{q}%"
+     rows = conn.execute(
+@@ -149,6 +143,7 @@
+ def create_reservation(payload: ReservationIn):
+     conn = connect()
+     try:
++        conn.execute("BEGIN IMMEDIATE")
+         slot = conn.execute(
+             "SELECT id, capacity, booked FROM slots WHERE id = ?", (payload.slot_id,)
+         ).fetchone()
+@@ -159,15 +154,10 @@
+         ).fetchone()
+         if user is None:
+             raise HTTPException(status_code=404, detail="user_not_found")
+-
+-        # BUG-1: check-then-act across separate autocommit statements.
+-        # Under concurrent requests every thread reads the same stale `booked`,
+-        # so all of them pass the capacity check and oversell the slot.
+         if slot["booked"] >= slot["capacity"]:
+             raise HTTPException(status_code=409, detail="slot_full")
+ 
+-        # Realistic business-logic latency (audit / policy check) that makes the
+-        # race window deterministic and reproducible in a black-box test.
++        # Same business-latency window, now protected by the write lock.
+         time.sleep(0.06)
+ 
+         created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+@@ -179,10 +169,9 @@
+         conn.execute(
+             "UPDATE slots SET booked = booked + 1 WHERE id = ?", (payload.slot_id,)
+         )
+-        res_id = cur.lastrowid
+-        conn.close()
++        conn.commit()
+         return {
+-            "id": res_id,
++            "id": cur.lastrowid,
+             "slot_id": payload.slot_id,
+             "user_id": payload.user_id,
+             "status": "confirmed",
+@@ -190,31 +179,38 @@
+             "created_at": created_at,
+         }
+     except Exception:
+-        conn.close()
++        conn.rollback()
+         raise
++    finally:
++        conn.close()
+ 
+ 
+ @app.post("/api/reservations/{res_id}/cancel")
+ def cancel_reservation(res_id: int):
+     conn = connect()
+     try:
++        conn.execute("BEGIN IMMEDIATE")
+         row = conn.execute(
+             "SELECT id, slot_id, status FROM reservations WHERE id = ?", (res_id,)
+         ).fetchone()
+         if row is None:
+             raise HTTPException(status_code=404, detail="reservation_not_found")
++        if row["status"] != "confirmed":
++            raise HTTPException(status_code=409, detail="already_cancelled")
+ 
+-        # BUG-3: read, then delete and decrement in separate autocommit statements
+-        # with no status guard. Two concurrent cancels of the same reservation both
+-        # observe 'confirmed', both delete, and both decrement `booked` -> negative
+-        # booked / phantom capacity that can be resold.
+         time.sleep(0.06)
+-        conn.execute("DELETE FROM reservations WHERE id = ?", (res_id,))
++        cur = conn.execute(
++            "DELETE FROM reservations WHERE id = ? AND status = 'confirmed'", (res_id,)
++        )
++        if cur.rowcount != 1:
++            raise HTTPException(status_code=409, detail="already_cancelled")
+         conn.execute(
+             "UPDATE slots SET booked = booked - 1 WHERE id = ?", (row["slot_id"],)
+         )
+-        conn.close()
++        conn.commit()
+         return {"id": res_id, "status": "cancelled"}
+     except Exception:
+-        conn.close()
++        conn.rollback()
+         raise
++    finally:
++        conn.close()
+--- a/workspace/frontend/src/bookingClient.ts
++++ b/solution/frontend/src/bookingClient.ts
+@@ -46,10 +46,9 @@
+       error: null,
+     };
+   } catch {
+-    // BUG-4: optimistic state is kept even though the server rejected the
+-    // request. The UI keeps showing a phantom reservation and a decremented
+-    // remaining count until the next manual reload.
+-    return { ...optimistic, error: "request_failed" };
++    // FIX-4: restore the exact pre-mutation snapshot on rejection so no phantom
++    // reservation or decremented remaining count is shown to the user.
++    return { ...snapshot, error: "request_failed" };
+   }
+ }
+ 
+@@ -75,7 +74,7 @@
+     await api.commit();
+     return optimistic;
+   } catch {
+-    // BUG-4: no rollback on cancellation failure either.
+-    return { ...optimistic, error: "request_failed" };
++    // FIX-4: restore the pre-mutation snapshot when cancellation is rejected.
++    return { ...snapshot, error: "request_failed" };
+   }
+ }

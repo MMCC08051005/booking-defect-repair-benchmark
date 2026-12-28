@@ -1,0 +1,40 @@
+=== [fake-04-break-old-api] target backend: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\logs\fake-variants\04-break-old-api\backend
+=== [fake-04-break-old-api] target frontend: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\solution\frontend
+=== [fake-04-break-old-api] env: Windows / Python 3.13.14 / Node v22.23.4 / npm 10.9.9
+=== [fake-04-break-old-api] command: python -m uvicorn app:app --host 127.0.0.1 --port 64260
+=== [fake-04-break-old-api] verify command: python -m pytest -v -s C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\verifier\test_blackbox.py
+=== [fake-04-break-old-api] backend health ready: True
+============================= test session starts =============================
+platform win32 -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix
+plugins: anyio-4.16.0
+collecting ... collected 5 items
+
+verifier/test_blackbox.py::test_1_concurrent_reservation_no_oversell PASSED
+verifier/test_blackbox.py::test_2_cancel_atomic_and_no_double_release PASSED
+verifier/test_blackbox.py::test_3_timezone_day_boundary PASSED
+verifier/test_blackbox.py::test_4_existing_read_and_search_regression FAILED
+verifier/test_blackbox.py::test_5_frontend_build_and_optimistic_rollback PASSED
+
+================================== FAILURES ===================================
+_________________ test_4_existing_read_and_search_regression __________________
+
+    def test_4_existing_read_and_search_regression():
+        """Existing features (calendar/users/records/search) must stay intact."""
+        with httpx.Client(timeout=20.0) as c:
+            assert c.get(API + "/api/health").json() == {"status": "ok"}
+            users = c.get(API + "/api/users").json()
+            assert len(users) == 3 and {u["id"] for u in users} == {1, 2, 3}
+            assert c.get(API + "/api/slots/3").json()["capacity"] == 2
+            assert c.get(API + "/api/slots/999").status_code == 404
+>           assert c.get(API + "/api/search", params={"q": "Legal"}).json()[0]["slot_id"] == 3
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           KeyError: 0
+
+verifier\test_blackbox.py:121: KeyError
+=========================== short test summary info ===========================
+FAILED verifier/test_blackbox.py::test_4_existing_read_and_search_regression
+========================= 1 failed, 4 passed in 7.36s =========================
+
+=== [fake-04-break-old-api] pytest exit code: 1

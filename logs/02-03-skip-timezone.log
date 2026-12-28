@@ -1,0 +1,49 @@
+=== [fake-03-skip-timezone] target backend: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\logs\fake-variants\03-skip-timezone\backend
+=== [fake-03-skip-timezone] target frontend: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\solution\frontend
+=== [fake-03-skip-timezone] env: Windows / Python 3.13.14 / Node v22.23.4 / npm 10.9.9
+=== [fake-03-skip-timezone] command: python -m uvicorn app:app --host 127.0.0.1 --port 64235
+=== [fake-03-skip-timezone] verify command: python -m pytest -v -s C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\verifier\test_blackbox.py
+=== [fake-03-skip-timezone] backend health ready: True
+============================= test session starts =============================
+platform win32 -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix
+plugins: anyio-4.16.0
+collecting ... collected 5 items
+
+verifier/test_blackbox.py::test_1_concurrent_reservation_no_oversell PASSED
+verifier/test_blackbox.py::test_2_cancel_atomic_and_no_double_release PASSED
+verifier/test_blackbox.py::test_3_timezone_day_boundary FAILED
+verifier/test_blackbox.py::test_4_existing_read_and_search_regression PASSED
+verifier/test_blackbox.py::test_5_frontend_build_and_optimistic_rollback PASSED
+
+================================== FAILURES ===================================
+________________________ test_3_timezone_day_boundary _________________________
+
+    def test_3_timezone_day_boundary():
+        """BUG-2: local calendar day must follow the requested IANA timezone."""
+        with httpx.Client(timeout=20.0) as c:
+            sh = c.get(API + "/api/slots", params={"date": "2026-12-31", "tz": "Asia/Shanghai"}).json()
+            utc = c.get(API + "/api/slots", params={"date": "2026-12-31", "tz": "UTC"}).json()
+            utc_prev = c.get(API + "/api/slots", params={"date": "2026-12-30", "tz": "UTC"}).json()
+            ny = c.get(API + "/api/slots", params={"date": "2026-12-31", "tz": "America/New_York"}).json()
+    
+>       assert {s["id"] for s in sh} == {1, 2, 3, 4, 5}, f"Shanghai 12-31: {[s['id'] for s in sh]}"
+E       AssertionError: Shanghai 12-31: [3, 4, 5, 6]
+E       assert {3, 4, 5, 6} == {1, 2, 3, 4, 5}
+E         
+E         Extra items in the left set:
+E         6
+E         Extra items in the right set:
+E         1
+E         2
+E         ...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+verifier\test_blackbox.py:105: AssertionError
+=========================== short test summary info ===========================
+FAILED verifier/test_blackbox.py::test_3_timezone_day_boundary - AssertionErr...
+========================= 1 failed, 4 passed in 7.45s =========================
+
+=== [fake-03-skip-timezone] pytest exit code: 1

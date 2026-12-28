@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-test/
+*.sqlite3
+*.server.log
+.pytest_cache/
+__pycache__/
+*.pyc
+.DS_Store

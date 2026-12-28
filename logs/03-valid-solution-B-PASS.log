@@ -1,0 +1,22 @@
+=== [solution-B] target backend: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\solution\variant-unique
+=== [solution-B] target frontend: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\solution\frontend
+=== [solution-B] env: Windows / Python 3.13.14 / Node v22.23.4 / npm 10.9.9
+=== [solution-B] command: python -m uvicorn app:app --host 127.0.0.1 --port 64131
+=== [solution-B] verify command: python -m pytest -v -s C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix\verifier\test_blackbox.py
+=== [solution-B] backend health ready: True
+============================= test session starts =============================
+platform win32 -- Python 3.13.14, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\Administrator\WorkBuddy\Claw\order-19480-booking-fix
+plugins: anyio-4.16.0
+collecting ... collected 5 items
+
+verifier/test_blackbox.py::test_1_concurrent_reservation_no_oversell PASSED
+verifier/test_blackbox.py::test_2_cancel_atomic_and_no_double_release PASSED
+verifier/test_blackbox.py::test_3_timezone_day_boundary PASSED
+verifier/test_blackbox.py::test_4_existing_read_and_search_regression PASSED
+verifier/test_blackbox.py::test_5_frontend_build_and_optimistic_rollback PASSED
+
+============================== 5 passed in 6.64s ==============================
+
+=== [solution-B] pytest exit code: 0
